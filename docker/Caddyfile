@@ -1,0 +1,9 @@
+# DOMAIN src/.env dan olinadi. Caddy Let's Encrypt sertifikatini o'zi oladi va yangilaydi.
+# Domen hali yo'q bo'lsa, DOMAIN=:80 yozing (faqat HTTP, sertifikatsiz).
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy web:8000 {
+		# AI chat oqimi (SSE) buferlanmasdan darhol yuborilsin
+		flush_interval -1
+	}
+}

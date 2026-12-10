@@ -6,7 +6,7 @@ __pycache__/
 # C extensions
 *.so
 staticfiles
-workspace
+workspaces/
 # Distribution / packaging
 .Python
 build/
@@ -212,3 +212,5 @@ src/workspaces
 src/workspaces/
 src/db.sqlite3
 venv/
+
+backups/

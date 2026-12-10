@@ -1,147 +1,110 @@
-from django.conf import settings
-import os
-from rest_framework.views import APIView
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
+from rest_framework import serializers
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from rest_framework import serializers
+from rest_framework.views import APIView
 
-# drf-spectacular vositalari
-from drf_spectacular.utils import extend_schema, inline_serializer, PolymorphicProxySerializer
+from api.serializer.terminal_serializer import (
+    NanoSaveResponseSerializer,
+    NanoSaveSerializer,
+    TerminalResponseSerializer,
+    TerminalSerializer,
+)
+from apps.shell import registry
+from apps.terminal import services
+from apps.terminal.models import CommandHistory
 
-# Serializer va Engine importlari (o'zingizning loyha tuzilmangizga moslang)
-from api.serializer.terminal_serializer import TerminalSerializer, NanoSaveSerializer
-from apps.utils.funksion import TerminalEngine
+
+def base_url(request):
+    return request.build_absolute_uri("/")
+
 
 class TerminalView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_scope = "terminal"
 
     @extend_schema(
-        request=PolymorphicProxySerializer(
-            component_name='TerminalInput',
-            serializers={
-                'regular_command': TerminalSerializer,
-                'nano_save': NanoSaveSerializer,
-            },
-            resource_type_field_name='type',  # YAML'dagi discriminator.propertyName
-        ),
-        responses={
-            200: inline_serializer(
-                name='TerminalResponse',
-                fields={
-                    'result': inline_serializer(
-                        name='TerminalResultDetail',
-                        fields={
-                            'type': serializers.CharField(required=False, allow_null=True),
-                            'file_path': serializers.CharField(required=False, allow_null=True),
-                            'content': serializers.CharField(required=False, allow_null=True),
-                            'status': serializers.CharField(required=False, allow_null=True),
-                            'output': serializers.CharField(required=False, allow_null=True),
-                        }
-                    ),
-                    'current_path': serializers.CharField(),
-                    'structure': serializers.ListField(child=serializers.CharField())
-                }
-            )
-        },
-        tags=['terminal']
+        summary="Terminal buyrug'ini bajarish",
+        request=TerminalSerializer,
+        responses={200: TerminalResponseSerializer},
+        tags=["terminal"],
     )
     def post(self, request):
-        workspace = request.user.workspace
-        engine = TerminalEngine(workspace)
-        result = {}
+        serializer = TerminalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(services.run_command(request.user, serializer.validated_data["command"], base_url(request)))
 
-        # YAML schemaga muvofiq discriminator 'type' maydonini olamiz
-        request_type = request.data.get("type", None)
 
-        # 1-HOLAT: Oddiy buyruq (ls, cd, mkdir, help) yoki nano yordamida faylni ochish
-        if request_type == "regular_command" or "command" in request.data:
-            serializer = TerminalSerializer(data=request.data)
-            serializer.is_valid(raise_exception=True)
-            
-            # .strip() orqali ortiqcha bo'shliqlarni tozalaymiz
-            command = serializer.validated_data["command"].strip()
-            
-            # 🔥 TUZATILDI: Avval 'help' ekanligini tekshiramiz, aks holda engine'ga yuboramiz
-            if command.lower() == 'help':
-                print("help")
-                html_path = os.path.join(settings.BASE_DIR, 'templates', 'terminal_help.html')
-                
-                html_content = ""
-                if os.path.exists(html_path):
-                    with open(html_path, 'r', encoding='utf-8') as f:
-                        html_content = f.read()
-                else:
-                    html_content = "<div style='color:red;'>Qo'llanma fayli topilmadi.</div>"
-                
-                result = {
-                    "type": "html_help",
-                    "file_path": None,
-                    "content": html_content,
-                    "status": "success",
-                    "output": html_content
-                }
-            
-            else:
-                # Agar help bo'lmasa, har doimgidek TerminalEngine buyruqni bajaradi
-                result = engine.execute_command(command)
-                
-                # Agar bajarilgan buyruq nano bo'lsa, faylni o'qib kontentini qaytaramiz
-                if result.get("type") == "nano":
-                    path = result.get("file_path", "")
-                    abs_path = engine.safe_path(path)
-                    
-                    current_content = ""
-                    if os.path.isfile(abs_path):
-                        try:
-                            with open(abs_path, "r", encoding="utf-8") as f:
-                                current_content = f.read()
-                        except Exception:
-                            current_content = "Faylni o'qib bo'lmadi."
-                    
-                    result["content"] = current_content
-                    result["status"] = "Fayl muvaffaqiyatli ochildi"
+class NanoSaveView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "terminal"
 
-        # 2-HOLAT: Nano muharriri ichida faylni saqlash (Ctrl+O bosilganda)
-        elif request_type == "nano_save" or ("path" in request.data and "content" in request.data):
-            serializer = NanoSaveSerializer(data=request.data)
-            serializer.is_valid(raise_exception=True)
-            
-            path = serializer.validated_data["path"]
-            content_to_write = serializer.validated_data["content"]
-            abs_path = engine.safe_path(path)
-            
-            try:
-                with open(abs_path, "w", encoding="utf-8") as f:
-                    f.write(content_to_write)
-                
-                result = {
-                    "type": "nano",
-                    "file_path": path,
-                    "content": content_to_write,
-                    "status": "Fayl muvaffaqiyatli saqlandi",
-                    "output": ""
-                }
-            except Exception as e:
-                result = {
-                    "type": "nano",
-                    "file_path": path,
-                    "content": "",
-                    "status": f"Xatolik yuz berdi: {str(e)}",
-                    "output": ""
-                }
-        else:
-            return Response(
-                {"detail": "Noto'g'ri so'rov formati. 'type' kaliti ('regular_command' yoki 'nano_save') berilishi shart."}, 
-                status=400
-            )
+    @extend_schema(
+        summary="nano'da faylni saqlash (Ctrl+O)",
+        request=NanoSaveSerializer,
+        responses={200: NanoSaveResponseSerializer},
+        tags=["terminal"],
+    )
+    def post(self, request):
+        serializer = NanoSaveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data, error = services.save_file(
+            request.user, serializer.validated_data["path"], serializer.validated_data["content"],
+            base_url(request),
+        )
+        if error:
+            return Response({"status": "error", "detail": error}, status=400)
+        return Response(data)
 
+
+class HistoryView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Oxirgi buyruqlar (↑/↓ uchun)",
+        parameters=[OpenApiParameter("limit", int, description="Standart 100, maksimum 1000")],
+        responses={200: inline_serializer("HistoryResponse", {"lines": serializers.ListField(child=serializers.CharField())})},
+        tags=["terminal"],
+    )
+    def get(self, request):
         try:
-            structure = os.listdir(workspace.current_dir)
-        except Exception:
-            structure = []
-        
+            limit = max(1, min(int(request.query_params.get("limit", 100)), CommandHistory.LIMIT))
+        except ValueError:
+            limit = 100
+        lines = list(
+            CommandHistory.objects.filter(user=request.user).order_by("-id").values_list("line", flat=True)[:limit]
+        )
+        return Response({"lines": list(reversed(lines))})
+
+
+class CommandsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Buyruqlar ro'yxati (avtoto'ldirish va yordam uchun)",
+        responses={200: inline_serializer("CommandsResponse", {
+            "commands": serializers.ListField(child=serializers.DictField()),
+        })},
+        tags=["terminal"],
+    )
+    def get(self, request):
         return Response({
-            "result": result,
-            "current_path": workspace.current_dir.replace(workspace.root_dir, "~"),
-            "structure": structure
+            "commands": [
+                {"name": s.name, "summary": s.summary, "usage": s.usage, "group": s.group, "examples": list(s.examples)}
+                for s in registry.all_commands()
+            ]
         })
+
+
+class CompleteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Tab bilan avtoto'ldirish",
+        parameters=[OpenApiParameter("line", str, description="Kursorgacha bo'lgan buyruq qatori")],
+        responses={200: inline_serializer("CompleteResponse", {"matches": serializers.ListField(child=serializers.CharField())})},
+        tags=["terminal"],
+    )
+    def get(self, request):
+        line = request.query_params.get("line", "")[:500]
+        return Response({"matches": services.complete(request.user, line)[:100]})

@@ -1,28 +1,25 @@
-# ==============================================================================
-# Python-ning barqaror va yengil build tizimidan foydalanamiz
-# ==============================================================================
 FROM python:3.12-slim
 
-# Terminal loglarini real vaqtda ko'rish va .pyc fayllar yaratmaslik sozlamalari
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /app
 
-# Tizim uchun kerakli paketlarni o'rnatamiz
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libpq-dev \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+# Ilova root bo'lmagan foydalanuvchi nomidan ishlaydi
+RUN groupadd --system --gid 1000 app && useradd --system --uid 1000 --gid app --home /app app
 
-# Birinchi requirements.txt o'zini o'rnatamiz (Docker keshlashidan unumli foydalanish uchun)
-COPY requirements.txt /app/
-RUN pip install --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install -r /tmp/requirements.txt
 
-# Loyihaning kodlarini (src papkasini) konteyner ichiga nusxalaymiz
-COPY src/ /app/
+COPY --chown=app:app src/ /app/
+COPY --chmod=755 docker/entrypoint.sh /entrypoint.sh
+RUN mkdir -p /app/staticfiles && chown app:app /app/staticfiles
 
-# Static va Media fayllar uchun papkalar yaratib qo'yamiz
-RUN mkdir -p /app/staticfiles /app/media
+USER app
+EXPOSE 8000
+
+ENTRYPOINT ["/entrypoint.sh"]
+# Worker va thread soni src/gunicorn.conf.py da (.env dagi GUNICORN_WORKERS)
+CMD ["gunicorn", "config.wsgi:application"]
