@@ -84,7 +84,7 @@ class TaskView(APIView):
         result = services.run_command(request.user, f" task check {task.id}")
         event = next((e for e in result["events"] if e["type"] == "task_result"), None)
         if event is None:
-            return Response({"status": "error", "message": result["text"]}, status=400)
+            return Response({"status": "error", "message": result["output"]}, status=400)
         profile = request.user.profile
         return Response({
             "status": "correct" if event["ok"] else "wrong",

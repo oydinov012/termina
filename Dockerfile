@@ -15,7 +15,7 @@ RUN pip install -r /tmp/requirements.txt
 
 COPY --chown=app:app src/ /app/
 COPY --chmod=755 docker/entrypoint.sh /entrypoint.sh
-RUN mkdir -p /app/staticfiles && chown app:app /app/staticfiles
+RUN mkdir -p /app/staticfiles && chown app:app /app /app/staticfiles
 
 USER app
 EXPOSE 8000

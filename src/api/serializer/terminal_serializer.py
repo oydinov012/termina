@@ -3,6 +3,9 @@ from rest_framework import serializers
 
 class TerminalSerializer(serializers.Serializer):
     command = serializers.CharField(max_length=500, allow_blank=True, trim_whitespace=False)
+    color = serializers.BooleanField(
+        default=False, help_text="true bo'lsa, chiqishga ANSI ranglar qo'shiladi (xterm.js uchun)"
+    )
 
 
 class NanoSaveSerializer(serializers.Serializer):
@@ -24,8 +27,8 @@ class TaskProgressSerializer(serializers.Serializer):
 
 
 class TerminalResponseSerializer(serializers.Serializer):
-    output = OutputChunkSerializer(many=True)
-    text = serializers.CharField(help_text="Barcha chiqish birlashtirilgan holda (ANSI ranglar bilan)")
+    output = serializers.CharField(help_text="Barcha chiqish bitta matn ko'rinishida")
+    chunks = OutputChunkSerializer(many=True, help_text="Chiqish oqimlar bo'yicha: out, err, hint")
     exit_code = serializers.IntegerField()
     events = serializers.ListField(
         child=serializers.DictField(),
@@ -37,6 +40,7 @@ class TerminalResponseSerializer(serializers.Serializer):
     prompt = serializers.CharField()
     structure = serializers.ListField(child=serializers.CharField())
     settings = serializers.DictField(required=False)
+    result = serializers.DictField(help_text="Eski frontend bilan moslik uchun")
 
 
 class NanoSaveResponseSerializer(serializers.Serializer):

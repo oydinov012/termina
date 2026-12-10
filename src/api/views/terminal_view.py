@@ -30,9 +30,16 @@ class TerminalView(APIView):
         tags=["terminal"],
     )
     def post(self, request):
-        serializer = TerminalSerializer(data=request.data)
+        data = request.data
+        # Eski frontend nano'ni shu manzilga {"type": "nano_save", "path", "content"} bilan saqlaydi
+        if data.get("type") == "nano_save" or ("command" not in data and "path" in data and "content" in data):
+            return NanoSaveView().save(request)
+        serializer = TerminalSerializer(data=data)
         serializer.is_valid(raise_exception=True)
-        return Response(services.run_command(request.user, serializer.validated_data["command"], base_url(request)))
+        return Response(services.run_command(
+            request.user, serializer.validated_data["command"], base_url(request),
+            color=serializer.validated_data["color"],
+        ))
 
 
 class NanoSaveView(APIView):
@@ -46,6 +53,9 @@ class NanoSaveView(APIView):
         tags=["terminal"],
     )
     def post(self, request):
+        return self.save(request)
+
+    def save(self, request):
         serializer = NanoSaveSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data, error = services.save_file(

@@ -43,31 +43,31 @@ class WorkspaceTests(TerminalAPITestCase):
         ws = Workspace.objects.get(user=self.user)
         self.assertEqual(ws.cwd, "/home/ali/loyiha")
         self.assertGreater(ws.used_bytes, 0)
-        self.assertEqual(self.run_cmd("cat a.txt")["text"], "salom\n")
+        self.assertEqual(self.run_cmd("cat a.txt")["output"], "salom\n")
 
     def test_cd_dash_persists_between_requests(self):
         self.run_cmd("mkdir d && cd d")
         self.run_cmd("cd /etc")
-        self.assertEqual(self.run_cmd("cd -")["text"], "/home/ali/d\n")
+        self.assertEqual(self.run_cmd("cd -")["output"], "/home/ali/d\n")
 
     def test_error_output(self):
         data = self.run_cmd("cat yoq.txt")
         self.assertEqual(data["exit_code"], 1)
-        streams = [c["stream"] for c in data["output"]]
+        streams = [c["stream"] for c in data["chunks"]]
         self.assertEqual(streams, ["err", "hint"])
 
     def test_users_are_isolated(self):
         self.run_cmd("echo maxfiy > /tmp/a.txt; echo x > ~/b.txt")
         bob = make_user("bob")
         self.client.force_authenticate(bob)
-        self.assertIn("No such file", self.run_cmd("cat /tmp/a.txt")["text"])
-        self.assertIn("No such file", self.run_cmd("ls /home/ali")["text"])
-        self.assertEqual(self.run_cmd("pwd")["text"], "/home/bob\n")
+        self.assertIn("No such file", self.run_cmd("cat /tmp/a.txt")["output"])
+        self.assertIn("No such file", self.run_cmd("ls /home/ali")["output"])
+        self.assertEqual(self.run_cmd("pwd")["output"], "/home/bob\n")
 
     def test_system_files_cannot_be_changed(self):
-        self.assertIn("Permission denied", self.run_cmd("rm /etc/passwd")["text"])
-        self.assertIn("Permission denied", self.run_cmd("echo x > /etc/hostname")["text"])
-        self.assertEqual(self.run_cmd("cat /etc/hostname")["text"], "termina\n")
+        self.assertIn("Permission denied", self.run_cmd("rm /etc/passwd")["output"])
+        self.assertIn("Permission denied", self.run_cmd("echo x > /etc/hostname")["output"])
+        self.assertEqual(self.run_cmd("cat /etc/hostname")["output"], "termina\n")
 
     def test_validation(self):
         response = self.client.post("/terminal/", {"command": "a" * 501}, format="json")
@@ -97,7 +97,7 @@ class NanoTests(TerminalAPITestCase):
         self.assertEqual(event["path"], "/home/ali/yangi.txt")
         response = self.client.post("/terminal/nano/", {"path": event["path"], "content": "salom\n"}, format="json")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(self.run_cmd("cat yangi.txt")["text"], "salom\n")
+        self.assertEqual(self.run_cmd("cat yangi.txt")["output"], "salom\n")
 
     def test_save_errors(self):
         response = self.client.post("/terminal/nano/", {"path": "/etc/passwd", "content": "x"}, format="json")
@@ -129,7 +129,7 @@ class NanoTests(TerminalAPITestCase):
     def test_hints_setting(self):
         self.run_cmd("termina config set hints off")
         data = self.run_cmd("cat yoq")
-        self.assertNotIn("hint", [c["stream"] for c in data["output"]])
+        self.assertNotIn("hint", [c["stream"] for c in data["chunks"]])
 
 
 class HistoryTests(TerminalAPITestCase):
@@ -143,7 +143,7 @@ class HistoryTests(TerminalAPITestCase):
         self.assertEqual(rows[1].exit_code, 1)
         self.assertIn("No such file", rows[1].stderr)
         self.assertEqual(self.client.get("/terminal/history/").json()["lines"], ["pwd", "cat yoq"])
-        self.assertIn("    1  pwd", self.run_cmd("history")["text"])
+        self.assertIn("    1  pwd", self.run_cmd("history")["output"])
 
     def test_history_clear(self):
         self.run_cmd("pwd")
@@ -193,7 +193,7 @@ class TaskFlowTests(TerminalAPITestCase):
     def test_task_new_start_check(self):
         data = self.run_cmd("task new")
         task = Task.objects.get(user=self.user)
-        self.assertIn(f"task start {task.id}", data["text"])
+        self.assertIn(f"task start {task.id}", data["output"])
         self.assertEqual(task.level, 1)
         data = self.run_cmd(f"task start {task.id}")
         self.assertEqual(data["current_path"], f"~/tasks/{task.id}")
@@ -218,7 +218,7 @@ class TaskFlowTests(TerminalAPITestCase):
         self.assertEqual(data["task_progress"], {"task_id": task.id, "done": 1, "total": 1, "ok": True})
         data = self.run_cmd("task check")
         self.assertEqual(data["exit_code"], 0)
-        self.assertIn("+10 XP", data["text"])
+        self.assertIn("+10 XP", data["output"])
         profile = Profile.objects.get(user=self.user)
         self.assertEqual((profile.xp, profile.success_streak, profile.total_completed_tasks), (10, 1, 1))
         self.run_cmd("task check")
@@ -244,7 +244,7 @@ class TaskFlowTests(TerminalAPITestCase):
     def test_other_users_task_is_invisible(self):
         task = self.make_task({"a": None})
         self.client.force_authenticate(make_user("bob"))
-        self.assertIn("topilmadi", self.run_cmd(f"task start {task.id}")["text"])
+        self.assertIn("topilmadi", self.run_cmd(f"task start {task.id}")["output"])
         response = self.client.post("/task/", {"task_id": task.id}, format="json")
         self.assertEqual(response.status_code, 404)
 
@@ -263,7 +263,7 @@ class TaskFlowTests(TerminalAPITestCase):
     def test_no_templates(self):
         from apps.task.models import TaskTemplate
         TaskTemplate.objects.all().delete()
-        self.assertIn("hozircha topshiriqlar yo'q", self.run_cmd("task new")["text"])
+        self.assertIn("hozircha topshiriqlar yo'q", self.run_cmd("task new")["output"])
         self.assertEqual(self.client.get("/task/").status_code, 404)
 
 
@@ -284,7 +284,7 @@ class AuthTests(TerminalAPITestCase):
         user = User.objects.get(username="vali")
         self.assertTrue(Workspace.objects.filter(user=user).exists())
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.json()['access']}")
-        self.assertEqual(self.run_cmd("pwd")["text"], "/home/vali\n")
+        self.assertEqual(self.run_cmd("pwd")["output"], "/home/vali\n")
 
     def test_register_rejects_bad_username(self):
         response = self.client.post(
@@ -330,7 +330,7 @@ class AuthTests(TerminalAPITestCase):
     def test_email_change_flow(self):
         self.client.force_authenticate(self.user)
         data = self.run_cmd("termina email yangi@mail.uz")
-        self.assertIn("yuborildi", data["text"])
+        self.assertIn("yuborildi", data["output"])
         self.assertEqual(len(mail.outbox), 1)
         token = EmailChangeRequest.objects.get(user=self.user).token
         self.assertIn(f"/api/auth/email/confirm/{token}/", mail.outbox[0].body)
@@ -345,7 +345,7 @@ class AuthTests(TerminalAPITestCase):
     def test_email_taken(self):
         make_user("bob")
         self.client.force_authenticate(self.user)
-        self.assertIn("boshqa foydalanuvchiga", self.run_cmd("termina email bob@mail.uz")["text"])
+        self.assertIn("boshqa foydalanuvchiga", self.run_cmd("termina email bob@mail.uz")["output"])
         self.assertEqual(len(mail.outbox), 0)
 
     def test_profile_update_cannot_change_username_or_email(self):
@@ -384,3 +384,43 @@ class HealthTests(APITestCase):
 
     def test_schema(self):
         self.assertEqual(self.client.get("/api/schema/").status_code, 200)
+
+
+class LegacyFrontendTests(TerminalAPITestCase):
+    """Hozirgi (eski) frontend ishlatadigan formatlar buzilmasligi kerak."""
+
+    def test_output_is_plain_text_without_colors(self):
+        self.run_cmd("mkdir papka")
+        response = self.client.post("/terminal/", {"type": "regular_command", "command": "ls"}, format="json")
+        data = response.json()
+        self.assertIsInstance(data["output"], str)
+        self.assertNotIn("\x1b[", data["output"])
+        self.assertEqual(data["result"], {"type": "output", "output": data["output"]})
+        self.assertEqual(data["current_path"], "~")
+        self.assertIn("papka", data["structure"])
+
+    def test_colors_on_request(self):
+        self.run_cmd("mkdir papka")
+        data = self.client.post("/terminal/", {"command": "ls", "color": True}, format="json").json()
+        self.assertIn("\x1b[1;34mpapka", data["output"])
+
+    def test_nano_open_and_legacy_save(self):
+        self.run_cmd("echo eski > a.txt")
+        data = self.run_cmd("nano a.txt")
+        self.assertEqual(data["result"]["type"], "nano")
+        self.assertEqual(data["result"]["content"], "eski\n")
+        response = self.client.post(
+            "/terminal/", {"type": "nano_save", "path": "a.txt", "content": "yangi"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["structure"], ["README.txt", "a.txt"])
+        self.assertEqual(self.run_cmd("cat a.txt")["output"], "yangi")
+
+    def test_check_is_synchronous(self):
+        task = Task.objects.create(user=self.user, level=1, title="T", description="D",
+                                   target_structure={"a": None}, xp=3)
+        self.run_cmd(f"start {task.id}")
+        self.run_cmd("touch a")
+        data = self.run_cmd("check")
+        self.assertIn("To'g'ri", data["output"])
+        self.assertNotIn("celery_task_id", data)

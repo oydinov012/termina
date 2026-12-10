@@ -40,7 +40,7 @@ def ensure_workspace(user):
     Profile.objects.get_or_create(user=user)
 
 
-def _build(workspace, profile, user, base_url):
+def _build(workspace, profile, user, base_url, color=False):
     platform = DjangoPlatform(user, profile, base_url)
     home = f"/home/{user.username}"
     vfs = VFS(
@@ -48,7 +48,7 @@ def _build(workspace, profile, user, base_url):
         virtual={f"{home}/.terminarc": TerminarcFile(platform)},
     )
     settings = merged(profile.settings)
-    shell = Shell(vfs, platform, hints=settings["hints"] == "on", env={"OLDPWD": workspace.oldpwd})
+    shell = Shell(vfs, platform, hints=settings["hints"] == "on", color=color, env={"OLDPWD": workspace.oldpwd})
     return vfs, platform, shell
 
 
@@ -127,13 +127,13 @@ def _state(vfs, user, shell=None):
     }
 
 
-def run_command(user, line, base_url=""):
+def run_command(user, line, base_url="", color=False):
     ensure_workspace(user)
     started = time.monotonic()
     with transaction.atomic():
         workspace = Workspace.objects.select_for_update().get(user=user)
         profile = Profile.objects.select_for_update().get(user=user)
-        vfs, platform, shell = _build(workspace, profile, user, base_url)
+        vfs, platform, shell = _build(workspace, profile, user, base_url, color)
         cwd_before = vfs.cwd
         result = shell.run(line)
         _save_workspace(workspace, vfs, shell)
@@ -147,16 +147,26 @@ def run_command(user, line, base_url=""):
         progress = task_progress(vfs, platform)
 
     response = {
-        "output": result.output,
-        "text": result.text,
+        "output": result.text,
+        "chunks": result.output,
         "exit_code": result.exit_code,
         "events": result.events,
         "task_progress": progress,
         **_state(vfs, user),
+        "result": _legacy_result(result),
     }
     if platform.settings_changed:
         response["settings"] = platform.get_settings()
     return response
+
+
+def _legacy_result(result):
+    """Eski frontend uchun: `result` obyekti (type, output, content)."""
+    nano = next((e for e in result.events if e["type"] == "nano"), None)
+    if nano:
+        return {"type": "nano", "file_path": nano["display"], "content": nano["content"],
+                "status": "Fayl muvaffaqiyatli ochildi", "output": result.text}
+    return {"type": "error" if result.exit_code else "output", "output": result.text}
 
 
 def save_file(user, path, content, base_url=""):
