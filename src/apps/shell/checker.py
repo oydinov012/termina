@@ -79,6 +79,62 @@ def check_structure(vfs, base_path, target):
     return done, total, missing
 
 
+MODE_RE = re.compile(r"[0-7]{3,4}")
+MAX_TARGET_NODES = 500
+MAX_TARGET_DEPTH = 20
+
+
+def validate_target(target):
+    """Admin yoki import'dan kelgan strukturani tekshiradi. Xato bo'lsa ValueError (o'zbekcha matn)."""
+    if not isinstance(target, dict):
+        raise ValueError("Struktura JSON obyekt bo'lishi kerak, masalan {\"papka/\": {}}")
+    count = 0
+
+    def check_mode(mode, where):
+        if not isinstance(mode, (str, int)) or not MODE_RE.fullmatch(str(mode)):
+            raise ValueError(f"{where}: $mode noto'g'ri ({mode!r}), masalan \"755\" bo'lishi kerak")
+
+    def walk(spec_dict, prefix, depth):
+        nonlocal count
+        if depth > MAX_TARGET_DEPTH:
+            raise ValueError(f"Struktura juda chuqur (ko'pi bilan {MAX_TARGET_DEPTH} daraja)")
+        for raw_name, spec in spec_dict.items():
+            if raw_name.startswith("$"):
+                if raw_name != "$mode" or depth == 0:
+                    raise ValueError(f"`{prefix or '/'}`: noma'lum kalit {raw_name}")
+                check_mode(spec, f"`{prefix}`")
+                continue
+            name = raw_name[:-1] if raw_name.endswith("/") else raw_name
+            rel = prefix + name
+            if not name or "/" in name or name in (".", ".."):
+                raise ValueError(f"Noto'g'ri nom: {raw_name!r}")
+            count += 1
+            if count > MAX_TARGET_NODES:
+                raise ValueError(f"Strukturada juda ko'p element (ko'pi bilan {MAX_TARGET_NODES})")
+            if raw_name.endswith("/") and not isinstance(spec, dict):
+                raise ValueError(f"`{rel}/` papka, qiymati {{}} bo'lishi kerak")
+            if spec is None or isinstance(spec, str):
+                continue
+            if not isinstance(spec, dict):
+                raise ValueError(f"`{rel}`: qiymat matn, null yoki obyekt bo'lishi kerak ({type(spec).__name__} emas)")
+            if spec.get("$type") == "file":
+                if raw_name.endswith("/"):
+                    raise ValueError(f"`{rel}/`: papka nomiga $type qo'yib bo'lmaydi")
+                extra = set(spec) - {"$type", "$content", "$mode"}
+                if extra:
+                    raise ValueError(f"`{rel}`: faylda ortiqcha kalitlar: {', '.join(sorted(extra))}")
+                if not (spec.get("$content") is None or isinstance(spec["$content"], str)):
+                    raise ValueError(f"`{rel}`: $content matn yoki null bo'lishi kerak")
+                if "$mode" in spec:
+                    check_mode(spec["$mode"], f"`{rel}`")
+                continue
+            if "$type" in spec:
+                raise ValueError(f"`{rel}`: $type faqat \"file\" bo'lishi mumkin")
+            walk(spec, rel + "/", depth + 1)
+
+    walk(target, "", 0)
+
+
 def normalize_output(text):
     text = ANSI_RE.sub("", text or "")
     return "\n".join(line.rstrip() for line in text.strip().splitlines())

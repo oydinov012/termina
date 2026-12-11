@@ -73,3 +73,23 @@ class CheckerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ValidateTargetTests(unittest.TestCase):
+    def test_valid(self):
+        from apps.shell.checker import validate_target
+        validate_target({})
+        validate_target({"a/": {"b.txt": "x", "c": None, "$mode": "700"},
+                         "run.sh": {"$type": "file", "$content": None, "$mode": 755}})
+
+    def test_invalid(self):
+        from apps.shell.checker import validate_target
+        cases = [
+            [], "x", {"a": 5}, {"a": [1]}, {"a/": "x"}, {"": None}, {"..": None}, {"a/b": None},
+            {"$mode": "700"}, {"a/": {"$mode": "999"}}, {"a/": {"$foo": 1}},
+            {"f": {"$type": "file", "$content": 3}}, {"f": {"$type": "dir"}},
+            {"f": {"$type": "file", "x": 1}},
+        ]
+        for case in cases:
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                validate_target(case)

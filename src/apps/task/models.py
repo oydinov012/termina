@@ -3,6 +3,17 @@ from django.core.validators import MinValueValidator
 from django.db import models
 
 
+
+def validate_target_field(value):
+    from django.core.exceptions import ValidationError
+
+    from apps.shell.checker import validate_target
+
+    try:
+        validate_target(value)
+    except ValueError as exc:
+        raise ValidationError({"target_structure": str(exc)}) from exc
+
 class Profile(models.Model):
     MAX_LEVEL = 10
     DEFAULT_AI_DAILY_LIMIT = 30
@@ -63,7 +74,7 @@ class TaskTemplate(models.Model):
         help_text="To'ldirilsa, `task check` oxirgi buyruq natijasini shu matn bilan solishtiradi",
     )
     level = models.PositiveIntegerField(choices=LEVELS)
-    type = models.CharField(max_length=20, choices=TYPES)
+    type = models.CharField(max_length=20, choices=TYPES, default="mixed")
     difficulty = models.CharField(max_length=20, choices=DIFFICULTIES, default="easy")
     xp = models.IntegerField(default=1, validators=[MinValueValidator(1)])
     time_limit = models.PositiveIntegerField(default=300, help_text="Seconds")
@@ -77,6 +88,10 @@ class TaskTemplate(models.Model):
 
     def __str__(self):
         return f"{self.title} | Level {self.level}"
+
+    def clean(self):
+        super().clean()
+        validate_target_field(self.target_structure)
 
 
 class Task(models.Model):

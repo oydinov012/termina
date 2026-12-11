@@ -169,6 +169,25 @@ Namunalar: `python manage.py seed_tasks` (14 ta, 3 daraja).
 `expected_output` to'ldirilsa, `task check` foydalanuvchining **oxirgi buyrug'i** natijasini
 shu matn bilan solishtiradi (masalan, `grep -c ERROR /var/log/syslog` → `12`).
 
+### Import (admin panel)
+
+**Task templates → Import** orqali CSV, XLSX, JSON, YAML va boshqa formatlarda yuklash mumkin.
+Eng oson yo'l: avval **Export** qilib, o'sha faylni namuna sifatida olish.
+
+| Ustun | Izoh |
+|---|---|
+| `title` | **Kalit.** Shu nomli topshiriq bor bo'lsa yangilanadi, yo'q bo'lsa yaratiladi |
+| `description`, `level` (1–3) | Majburiy |
+| `target_structure` | JSON matn (CSV/XLSX) yoki obyekt (JSON/YAML). Bo'sh katak: `{}` |
+| `expected_output`, `command` | Ixtiyoriy |
+| `type`, `difficulty` | Ixtiyoriy (`mixed`, `easy`) |
+| `categories` | Vergul bilan nomlar: `Fayllar,Matn`. Kategoriya oldindan yaratilgan bo'lishi kerak |
+| `xp` (≥ 1), `is_active` | Ixtiyoriy |
+
+Fayldagi `id` ustuni e'tiborga olinmaydi. Har bir qator saqlashdan oldin tekshiriladi:
+buzuq JSON, noto'g'ri struktura, mavjud bo'lmagan kategoriya yoki `level` bo'lsa, import
+tasdiqlanmaydi va xatoli qatorlar ko'rsatiladi.
+
 ### XP va daraja
 
 - To'g'ri bajarilsa, topshiriqning `xp` qiymati qo'shiladi, streak +1.
