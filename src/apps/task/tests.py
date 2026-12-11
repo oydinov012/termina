@@ -1,193 +1,186 @@
-import os
-import shutil
-import tempfile
-from unittest import mock
-
 from django.contrib.auth.models import User
-from django.test import TestCase, override_settings
-from rest_framework.test import APITestCase
+from django.core.management import call_command
+from django.test import TestCase
 
 from apps.task.models import Profile, Task, TaskTemplate
-from apps.terminal.models import Workspace
-from apps.utils.funksion import TerminalEngine
-from apps.utils.tasks import async_check_task
-
-# Testlar haqiqiy workspaces/ papkasini ifloslantirmasligi uchun vaqtinchalik papka
-TMP_BASE = tempfile.mkdtemp(prefix="termina_tests_")
+from apps.task.services import ProgressManager, TaskEngine
 
 
-def tearDownModule():
-    shutil.rmtree(TMP_BASE, ignore_errors=True)
+class SeedTests(TestCase):
+    def test_seed_is_idempotent(self):
+        call_command("seed_tasks", verbosity=0)
+        count = TaskTemplate.objects.count()
+        call_command("seed_tasks", verbosity=0)
+        self.assertEqual(TaskTemplate.objects.count(), count)
+        self.assertGreaterEqual(count, 10)
 
 
-def make_user(username):
-    """Foydalanuvchi + profil. Workspace signal orqali avtomatik yaratiladi."""
-    user = User.objects.create_user(username=username, password="Str0ng-Pass-123")
-    Profile.objects.get_or_create(user=user)
-    return user
+class TaskEngineTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("ali", password="x")
+        call_command("seed_tasks", verbosity=0)
+
+    def test_level_matches_profile(self):
+        self.assertEqual(TaskEngine.generate(self.user).level, 1)
+        Profile.objects.filter(user=self.user).update(level=3)
+        self.assertEqual(TaskEngine.generate(self.user).level, 3)
+
+    def test_high_level_falls_back_to_highest_available(self):
+        Profile.objects.filter(user=self.user).update(level=9)
+        self.assertEqual(TaskEngine.generate(self.user).level, 3)
+
+    def test_prefers_not_completed_templates(self):
+        templates = list(TaskTemplate.objects.filter(level=1))
+        for template in templates[1:]:
+            Task.objects.create(user=self.user, template=template, level=1, title=template.title,
+                                description="", target_structure={}, status="completed")
+        self.assertEqual(TaskEngine.generate(self.user).template, templates[0])
+
+    def test_copies_expected_output(self):
+        template = TaskTemplate.objects.get(title="Hostname")
+        TaskTemplate.objects.exclude(pk=template.pk).update(is_active=False)
+        self.assertEqual(TaskEngine.generate(self.user).expected_output, "termina")
 
 
-def make_task(user, structure=None, status="pending", xp=10):
-    template = TaskTemplate.objects.create(
-        title="Test",
-        description="Test topshiriq",
-        target_structure=structure or {"hello.txt": "Salom"},
-        level=1,
-        type="file",
-        xp=xp,
-    )
-    return Task.objects.create(
-        user=user,
-        template=template,
-        level=1,
-        title=template.title,
-        description=template.description,
-        target_structure=template.target_structure,
-        xp=xp,
-        status=status,
-    )
+class ProgressManagerTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("ali", password="x")
+        self.profile = self.user.profile
+
+    def task(self):
+        return Task.objects.create(user=self.user, level=1, title="T", description="", target_structure={}, xp=7)
+
+    def test_failure_resets_streak(self):
+        ProgressManager.update(self.profile, self.task(), True)
+        result = ProgressManager.update(self.profile, self.task(), False)
+        self.assertEqual((result["streak"], result["xp"], self.profile.failed_attempts), (0, 7, 1))
+
+    def test_max_level(self):
+        self.profile.level = Profile.MAX_LEVEL
+        for _ in range(5):
+            result = ProgressManager.update(self.profile, self.task(), True)
+        self.assertEqual(result["level"], Profile.MAX_LEVEL)
+        self.assertFalse(result["level_up"])
 
 
-@override_settings(BASE_DIR=TMP_BASE)
-class TaskStatusEndpointTests(APITestCase):
-    """CeleryTaskStatusView: begona foydalanuvchi ma'lumotini ko'ra olmasligi kerak."""
+class AdminImportTests(TestCase):
+    """Admin paneldagi Import tugmasi orqali shablon yuklash."""
+
+    URL = "/admin/task/tasktemplate/import/"
+    CONFIRM_URL = "/admin/task/tasktemplate/process_import/"
 
     def setUp(self):
-        self.alice = make_user("alice")
-        self.bob = make_user("bob")
-        self.task = make_task(self.alice, status="in_progress")
-        self.task.check_job_id = "job-alice-1"
-        self.task.save()
+        from apps.task.models import TaskCategory
+        admin = User.objects.create_superuser("admin", "admin@mail.uz", "x")
+        self.client.force_login(admin)
+        TaskCategory.objects.create(name="Fayllar", slug="fayllar")
+        TaskCategory.objects.create(name="Matn", slug="matn")
 
-    def test_anonymous_gets_401(self):
-        response = self.client.get("/api/task-status/job-alice-1/")
-        self.assertEqual(response.status_code, 401)
+    def format_index(self, name):
+        from django.contrib import admin as dj_admin
+        formats = dj_admin.site._registry[TaskTemplate].get_import_formats()
+        return [f.__name__ for f in formats].index(name)
 
-    def test_other_user_gets_404(self):
-        self.client.force_authenticate(self.bob)
-        response = self.client.get("/api/task-status/job-alice-1/")
-        self.assertEqual(response.status_code, 404)
-
-    @mock.patch("api.views.signals_view.AsyncResult")
-    def test_owner_sees_own_status(self, async_result):
-        async_result.return_value.status = "SUCCESS"
-        async_result.return_value.ready.return_value = True
-        self.client.force_authenticate(self.alice)
-
-        response = self.client.get("/api/task-status/job-alice-1/")
-
+    def upload(self, filename, content, fmt):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        response = self.client.post(self.URL, {
+            "format": self.format_index(fmt),
+            "import_file": SimpleUploadedFile(filename, content),
+        })
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["status"], "SUCCESS")
-        self.assertIn("xp", response.data)
+        return response
+
+    def confirm(self, response):
+        form = response.context["confirm_form"]
+        return self.client.post(self.CONFIRM_URL, form.initial, follow=True)
+
+    def import_file(self, filename, content, fmt):
+        response = self.upload(filename, content, fmt)
+        self.assertIsNotNone(response.context.get("confirm_form"), self.errors(response))
+        self.assertEqual(self.confirm(response).status_code, 200)
+
+    def errors(self, response):
+        result = response.context.get("result")
+        if result is None:
+            return response.content.decode()[:2000]
+        return [str(e.error) for e in result.base_errors] + [
+            f"{line}: {errs}" for line, errs in result.invalid_rows and
+            [(r.number, r.error_dict) for r in result.invalid_rows] or []
+        ]
+
+    CSV = (
+        "title,description,target_structure,expected_output,level,difficulty,categories,xp,is_active\n"
+        'Papka,Papka yarating,"{""a/"": {}}",,1,easy,"Fayllar,Matn",5,1\n'
+        'Grep,Xatolarni sanang,{},12,2,medium,Matn,10,1\n'
+    )
+
+    def test_csv(self):
+        self.import_file("t.csv", self.CSV.encode(), "CSV")
+        task = TaskTemplate.objects.get(title="Papka")
+        self.assertEqual(task.target_structure, {"a/": {}})
+        self.assertEqual(sorted(c.name for c in task.categories.all()), ["Fayllar", "Matn"])
+        grep = TaskTemplate.objects.get(title="Grep")
+        self.assertEqual((grep.expected_output, grep.level, grep.xp), ("12", 2, 10))
+
+    def test_reimport_updates_by_title(self):
+        self.import_file("t.csv", self.CSV.encode(), "CSV")
+        self.import_file("t.csv", self.CSV.replace(",5,1\n", ",7,1\n").encode(), "CSV")
+        self.assertEqual(TaskTemplate.objects.count(), 2)
+        self.assertEqual(TaskTemplate.objects.get(title="Papka").xp, 7)
+
+    def test_xlsx(self):
+        import io
+        import openpyxl
+        book = openpyxl.Workbook()
+        sheet = book.active
+        sheet.append(["title", "description", "target_structure", "level", "categories", "xp"])
+        sheet.append(["Excel", "Fayl yarating", '{"a.txt": "salom"}', 1, "Fayllar", 4])
+        buffer = io.BytesIO()
+        book.save(buffer)
+        self.import_file("t.xlsx", buffer.getvalue(), "XLSX")
+        task = TaskTemplate.objects.get(title="Excel")
+        self.assertEqual((task.target_structure, task.xp), ({"a.txt": "salom"}, 4))
+
+    def test_json(self):
+        import json
+        data = [{"title": "Json", "description": "D", "target_structure": {"x/": {"y": None}},
+                 "level": 1, "categories": "Matn", "xp": 3}]
+        self.import_file("t.json", json.dumps(data).encode(), "JSON")
+        self.assertEqual(TaskTemplate.objects.get(title="Json").target_structure, {"x/": {"y": None}})
+
+    def test_export_roundtrip(self):
+        self.import_file("t.csv", self.CSV.encode(), "CSV")
+        from apps.task.resource import TaskResource
+        exported = TaskResource().export().csv
+        TaskTemplate.objects.all().delete()
+        self.import_file("t.csv", exported.encode(), "CSV")
+        self.assertEqual(TaskTemplate.objects.get(title="Papka").target_structure, {"a/": {}})
+
+    def test_id_column_cannot_overwrite_other_row(self):
+        self.import_file("t.csv", self.CSV.encode(), "CSV")
+        grep_id = TaskTemplate.objects.get(title="Grep").id
+        csv = f"id,title,description,target_structure,level,xp\n{grep_id},Boshqa,D,{{}},1,1\n"
+        self.import_file("t.csv", csv.encode(), "CSV")
+        self.assertEqual(TaskTemplate.objects.get(id=grep_id).title, "Grep")
+        self.assertTrue(TaskTemplate.objects.filter(title="Boshqa").exists())
+
+    def test_bad_rows_are_rejected(self):
+        cases = [
+            "title,description,target_structure,level,xp\nX,D,{buzuq json,1,1\n",
+            'title,description,target_structure,level,xp\nX,D,"[1, 2]",1,1\n',
+            'title,description,target_structure,level,xp\nX,D,"{""a"": 5}",1,1\n',
+            "title,description,target_structure,level,xp\nX,D,{},0,1\n",
+            "title,description,target_structure,level,xp,categories\nX,D,{},1,1,Yoq\n",
+        ]
+        for csv in cases:
+            with self.subTest(csv=csv):
+                response = self.upload("t.csv", csv.encode(), "CSV")
+                self.assertIsNone(response.context.get("confirm_form"))
+                self.assertFalse(TaskTemplate.objects.filter(title="X").exists())
 
 
-@override_settings(BASE_DIR=TMP_BASE)
-class PathSafetyTests(TestCase):
-    """Foydalanuvchi o'z workspace papkasidan chiqib keta olmasligi kerak."""
-
-    def setUp(self):
-        self.user = make_user("carol")
-        self.other = make_user("carol2")
-        self.engine = TerminalEngine(Workspace.objects.get(user=self.user))
-
-    def test_dotdot_is_blocked(self):
-        result = self.engine.execute_command("cat ../../../etc/passwd")
-        self.assertEqual(result["type"], "error")
-
-    def test_cd_above_root_is_blocked(self):
-        result = self.engine.execute_command("cd ..")
-        self.assertEqual(result["type"], "error")
-
-    def test_cannot_enter_other_users_workspace(self):
-        other_dir = Workspace.objects.get(user=self.other).root_dir
-        result = self.engine.execute_command(f"cd {other_dir}")
-        self.assertEqual(result["type"], "error")
-
-    def test_cannot_delete_root(self):
-        result = self.engine.execute_command("rm .")
-        self.assertEqual(result["type"], "error")
-        self.assertTrue(os.path.isdir(self.engine.workspace.root_dir))
-
-    def test_unknown_command_is_rejected(self):
-        result = self.engine.execute_command("curl http://example.com")
-        self.assertEqual(result["type"], "error")
-
-    def test_too_large_file_is_rejected(self):
-        big = "a" * (TerminalEngine.MAX_FILE_BYTES + 1)
-        result = self.engine.execute_command("nano big.txt", content_to_write=big)
-        self.assertEqual(result["type"], "error")
-
-
-@override_settings(BASE_DIR=TMP_BASE)
-class CheckCommandTests(TestCase):
-    """`check` buyrug'i to'g'ri topshiriqni tekshirishi va ID ni saqlashi kerak."""
-
-    def setUp(self):
-        self.user = make_user("dave")
-        self.engine = TerminalEngine(Workspace.objects.get(user=self.user))
-
-    def test_check_requires_being_in_task_folder(self):
-        make_task(self.user, status="in_progress")
-        result = self.engine.execute_command("check")
-        self.assertEqual(result["type"], "error")
-
-    @mock.patch("apps.utils.funksion.async_check_task")
-    def test_check_uses_started_task_and_queues_once(self, celery_task):
-        celery_task.delay.return_value.id = "job-123"
-        task_a = make_task(self.user)
-        task_b = make_task(self.user)  # keyin yaratilgan, lekin boshlanmagan
-
-        self.engine.execute_command(f"start {task_a.id}")
-        result = self.engine.execute_command("check")
-
-        self.assertEqual(result["type"], "check_queued")
-        self.assertEqual(result["celery_task_id"], "job-123")
-        self.assertEqual(celery_task.delay.call_count, 1)  # ikki marta emas
-
-        args = celery_task.delay.call_args.args
-        self.assertEqual(args[1], task_a.id)  # B emas, aynan A tekshirildi
-
-        task_a.refresh_from_db()
-        task_b.refresh_from_db()
-        self.assertEqual(task_a.check_job_id, "job-123")  # status endpoint topa oladi
-        self.assertEqual(task_b.status, "pending")
-
-
-@override_settings(BASE_DIR=TMP_BASE)
-class XpAwardTests(TestCase):
-    """Bir topshiriq uchun XP faqat bir marta berilishi kerak."""
-
-    def setUp(self):
-        self.user = make_user("erin")
-        workspace = Workspace.objects.get(user=self.user)
-        self.task = make_task(self.user, {"hello.txt": "Salom"}, status="in_progress", xp=10)
-
-        self.task_dir = os.path.join(workspace.root_dir, f"task_{self.task.id}_papkasi")
-        os.makedirs(self.task_dir, exist_ok=True)
-        self._write("Salom")
-
-    def _write(self, text):
-        with open(os.path.join(self.task_dir, "hello.txt"), "w", encoding="utf-8") as f:
-            f.write(text)
-
-    def test_xp_is_awarded_once_even_if_checked_twice(self):
-        async_check_task(self.user.id, self.task.id, self.task_dir)
-        async_check_task(self.user.id, self.task.id, self.task_dir)  # takroriy vazifa
-
-        profile = Profile.objects.get(user=self.user)
-        self.assertEqual(profile.xp, 10)
-        self.assertEqual(profile.total_completed_tasks, 1)
-
-        self.task.refresh_from_db()
-        self.assertEqual(self.task.status, "completed")
-
-    def test_wrong_answer_marks_failed_and_resets_streak(self):
-        self._write("Xato matn")
-
-        async_check_task(self.user.id, self.task.id, self.task_dir)
-
-        profile = Profile.objects.get(user=self.user)
-        self.assertEqual(profile.xp, 0)
-        self.assertEqual(profile.failed_attempts, 1)
-        self.task.refresh_from_db()
-        self.assertEqual(self.task.status, "failed")
+class TemplateValidationTests(TestCase):
+    def test_seed_templates_are_valid(self):
+        call_command("seed_tasks", verbosity=0)
+        for template in TaskTemplate.objects.all():
+            template.full_clean()

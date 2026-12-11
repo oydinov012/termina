@@ -2,7 +2,8 @@ from django.apps import AppConfig
 
 
 class TerminalConfig(AppConfig):
-    name = 'apps.terminal'
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "apps.terminal"
 
     def ready(self):
-        import apps.terminal.signals
+        import apps.terminal.signals  # noqa: F401
